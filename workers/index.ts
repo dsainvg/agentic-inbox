@@ -30,6 +30,9 @@ import { enforceIntakeRateLimit, getIntakeRateKey } from "./lib/external-rate-li
 import { recordAuditEvent } from "./lib/audit";
 import { listAttachmentsByEmail } from "./lib/attachments";
 import { sendApprovedDraft } from "./lib/draft-service";
+import { DraftAttachmentError } from "./lib/draft-attachments";
+import { MAX_COMPOSE_UPLOAD_SIZE } from "../shared/attachment-limits";
+import { SmtpDeliveryUncertainError } from "./lib/smtp";
 import { backupApi } from "./routes/backup";
 import { attachmentsApi, mailboxAttachmentsApi } from "./routes/attachments";
 import { AUTOMATION_MATCH_FIELDS, isAutomationAction, parseAutomationActions, type AutomationAction } from "../shared/automations";
@@ -978,7 +981,7 @@ app.get("/api/v1/mailboxes/:mailboxId/emails", async (c: AppContext) => {
 	});
 });
 
-async function updateDraftState(c: Context<{ Bindings: Env; Variables: { mailboxId: string } }>, status: "approved" | "rejected" | "scheduled" | "needs_review", scheduledAt?: string) {
+async function updateDraftState(c: Context<{ Bindings: Env; Variables: { mailboxId: string } }>, status: "approved" | "rejected" | "scheduled" | "needs_review", options?: { scheduledAt?: string; revision?: string }) {
 	const mailboxId = (c.req.param("mailboxId") ?? "").toLowerCase();
 	if (mailboxId === "all") return c.json({ error: "Choose a concrete mailbox" }, 400);
 	await ensureDbInitialized(c.env.DB);
@@ -990,25 +993,41 @@ async function updateDraftState(c: Context<{ Bindings: Env; Variables: { mailbox
 		eq(schema.emails.folder_id, Folders.DRAFT),
 	)).limit(1);
 	if (existing.length === 0) return c.json({ error: "Draft not found" }, 404);
-	if (status === "scheduled") {
-		const parsed = scheduledAt ? new Date(scheduledAt) : null;
-		if (!parsed || Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) return c.json({ error: "scheduledAt must be a future ISO timestamp" }, 400);
+	const draft = existing[0];
+	if (options?.revision && options.revision !== draft.date) {
+		return c.json({ error: "The draft changed. Reopen it before sending." }, 409);
 	}
-	await db.update(schema.emails).set({
+	if (draft.draft_status === "sending" || draft.draft_status === "sent") {
+		return c.json({ error: "The draft is already sending or sent" }, 409);
+	}
+	let scheduledAt: string | null = null;
+	if (status === "scheduled") {
+		const parsed = options?.scheduledAt ? new Date(options.scheduledAt) : null;
+		if (!parsed || Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) return c.json({ error: "scheduledAt must be a future ISO timestamp" }, 400);
+		scheduledAt = parsed.toISOString();
+	}
+	const updated = await db.update(schema.emails).set({
 		draft_status: status,
 		approved_at: status === "approved" || status === "scheduled" ? new Date().toISOString() : null,
-		scheduled_at: status === "scheduled" ? new Date(scheduledAt!).toISOString() : null,
+		scheduled_at: scheduledAt,
 		last_send_error: null,
-	}).where(and(eq(schema.emails.id, draftId), eq(schema.emails.mailbox_id, mailboxId), eq(schema.emails.folder_id, Folders.DRAFT)));
+	}).where(and(
+		eq(schema.emails.id, draftId), eq(schema.emails.mailbox_id, mailboxId), eq(schema.emails.folder_id, Folders.DRAFT),
+		sql`${schema.emails.draft_status} IS ${draft.draft_status}`, sql`${schema.emails.date} IS ${draft.date}`,
+	)).returning({ id: schema.emails.id });
+	if (updated.length === 0) return c.json({ error: "The draft changed. Try again." }, 409);
 	await recordAuditEvent(c.env.DB, { actorId: "admin", action: "draft.saved", mailboxId, targetType: "email", targetId: draftId, metadata: { status } });
-	return c.json({ draft_id: draftId, status, scheduled_at: status === "scheduled" ? new Date(scheduledAt!).toISOString() : null });
+	return c.json({ draft_id: draftId, status, scheduled_at: scheduledAt });
 }
 
-app.post("/api/v1/mailboxes/:mailboxId/drafts/:draftId/approve", (c) => updateDraftState(c, "approved"));
+app.post("/api/v1/mailboxes/:mailboxId/drafts/:draftId/approve", async (c) => {
+	const body = await c.req.json().catch(() => ({}));
+	return updateDraftState(c, "approved", { revision: typeof body?.revision === "string" ? body.revision : undefined });
+});
 app.post("/api/v1/mailboxes/:mailboxId/drafts/:draftId/reject", (c) => updateDraftState(c, "rejected"));
 app.post("/api/v1/mailboxes/:mailboxId/drafts/:draftId/schedule", async (c) => {
 	const body = await c.req.json().catch(() => ({}));
-	return updateDraftState(c, "scheduled", typeof body.scheduledAt === "string" ? body.scheduledAt : undefined);
+	return updateDraftState(c, "scheduled", { scheduledAt: typeof body?.scheduledAt === "string" ? body.scheduledAt : undefined });
 });
 app.post("/api/v1/mailboxes/:mailboxId/drafts/:draftId/reset", (c) => updateDraftState(c, "needs_review"));
 app.post("/api/v1/mailboxes/:mailboxId/drafts/:draftId/send", async (c) => {
@@ -1019,6 +1038,8 @@ app.post("/api/v1/mailboxes/:mailboxId/drafts/:draftId/send", async (c) => {
 	try {
 		return c.json(await sendApprovedDraft(c.env, mailboxId, draftId, idempotencyKey), 200);
 	} catch (error) {
+		if (error instanceof DraftAttachmentError) return c.json({ error: error.message }, error.status);
+		if (error instanceof SmtpDeliveryUncertainError) return c.json({ error: error.message }, 502);
 		console.error("Draft send failed", { mailboxId, draftId, message: error instanceof Error ? error.message : String(error) });
 		return c.json({ error: "Draft could not be sent" }, 409);
 	}
@@ -1027,7 +1048,10 @@ app.post("/api/v1/mailboxes/:mailboxId/drafts/:draftId/send", async (c) => {
 app.post("/api/v1/mailboxes/:mailboxId/emails", handleSendEmail);
 app.post("/api/v1/mailboxes/:mailboxId/emails/:id/reply", handleReplyEmail);
 app.post("/api/v1/mailboxes/:mailboxId/emails/:id/forward", handleForwardEmail);
-app.post("/api/v1/mailboxes/:mailboxId/drafts", handleSaveDraft);
+app.post("/api/v1/mailboxes/:mailboxId/drafts",
+	bodyLimit({ maxSize: MAX_COMPOSE_UPLOAD_SIZE, onError: (c) => c.json({ error: "Draft upload is too large" }, 413) }),
+	handleSaveDraft,
+);
 app.get("/api/v1/mailboxes/:mailboxId/threads/:threadId", handleGetThread);
 app.post("/api/v1/mailboxes/:mailboxId/threads/:threadId/read", handleMarkThreadRead);
 
@@ -1403,9 +1427,14 @@ app.delete("/api/v1/mailboxes/:mailboxId/emails/:id", async (c: AppContext) => {
 					eq(schema.emails.mailbox_id, mailboxId),
 				);
 
-	await db
+	const deleted = await db
 		.delete(schema.emails)
-		.where(matchCondition);
+		.where(and(matchCondition, sql`${schema.emails.draft_status} IS NOT 'sending'`))
+		.returning({ id: schema.emails.id });
+	if (deleted.length === 0 && await db.select({ id: schema.emails.id }).from(schema.emails)
+		.where(and(matchCondition, eq(schema.emails.draft_status, "sending"))).get()) {
+		return c.json({ error: "A draft cannot be deleted while sending" }, 409);
+	}
 
 	return c.body(null, 204);
 });
@@ -1425,10 +1454,15 @@ app.post("/api/v1/mailboxes/:mailboxId/emails/:id/move", async (c: AppContext) =
 					eq(schema.emails.mailbox_id, mailboxId),
 				);
 
-	await db
+	const moved = await db
 		.update(schema.emails)
 		.set({ folder_id: folderId })
-		.where(matchCondition);
+		.where(and(matchCondition, sql`${schema.emails.draft_status} IS NOT 'sending'`))
+		.returning({ id: schema.emails.id });
+	if (moved.length === 0 && await db.select({ id: schema.emails.id }).from(schema.emails)
+		.where(and(matchCondition, eq(schema.emails.draft_status, "sending"))).get()) {
+		return c.json({ error: "A draft cannot be moved while sending" }, 409);
+	}
 
 	return c.json({ status: "moved" });
 });

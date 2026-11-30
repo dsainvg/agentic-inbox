@@ -5,6 +5,7 @@
 import type {
 	ApiKeyRecord,
 	ApiKeySummary,
+	Attachment,
 	Automation,
 	Email,
 	Folder,
@@ -17,6 +18,21 @@ export type NewAutomation = {
 	matchValue: string;
 	actions: AutomationAction[];
 };
+
+export type DraftInput = {
+	to?: string;
+	cc?: string;
+	bcc?: string;
+	subject?: string;
+	body: string;
+	from?: string | { email: string; name: string };
+	in_reply_to?: string | null;
+	thread_id?: string;
+	draft_id?: string;
+	retained_attachment_ids?: string[];
+};
+
+type SavedDraft = { draft_id: string; revision: string; attachments: Attachment[] };
 
 const REQUEST_TIMEOUT_MS = 30_000;
 
@@ -46,13 +62,14 @@ async function request<T>(
 		: controller.signal;
 
 	try {
+		const headers = new Headers(init.headers);
+		if (!(init.body instanceof FormData) && !headers.has("Content-Type")) {
+			headers.set("Content-Type", "application/json");
+		}
 		const res = await fetch(url, {
 			...init,
 			signal,
-			headers: {
-				"Content-Type": "application/json",
-				...(options.headers as Record<string, string>),
-			},
+			headers,
 		});
 
 		if (!res.ok) {
@@ -160,23 +177,21 @@ const api = {
 	getAttachment: (mailboxId: string, emailId: string, attachmentId: string) =>
 		get<Blob>(`/api/v1/mailboxes/${mailboxId}/emails/${emailId}/attachments/${attachmentId}`, { responseType: "blob" }),
 	releaseAttachment: (attachmentId: string) => post<{ id: string; status: string }>(`/api/v1/attachments/${attachmentId}/release`, {}),
-	saveDraft: (
-		mailboxId: string,
-		draft: {
-			to?: string;
-			cc?: string;
-			bcc?: string;
-			subject?: string;
-			body: string;
-			in_reply_to?: string;
-			thread_id?: string;
-			draft_id?: string;
-		},
-	) => post<{ draft_id: string }>(`/api/v1/mailboxes/${mailboxId}/drafts`, draft),
-	approveDraft: (mailboxId: string, draftId: string) => post<{ draft_id: string; status: string }>(`/api/v1/mailboxes/${mailboxId}/drafts/${draftId}/approve`, {}),
+	saveDraft: (mailboxId: string, draft: DraftInput, files: File[] = []) => {
+		const url = `/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/drafts`;
+		if (files.length === 0) return post<SavedDraft>(url, draft);
+		const form = new FormData();
+		form.set("draft", JSON.stringify(draft));
+		for (const file of files) form.append("files", file);
+		return request<SavedDraft>(url, { method: "POST", body: form, timeoutMs: 120_000 });
+	},
+	approveDraft: (mailboxId: string, draftId: string, revision?: string) =>
+		post<{ draft_id: string; status: string }>(`/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/drafts/${encodeURIComponent(draftId)}/approve`, { revision }),
 	rejectDraft: (mailboxId: string, draftId: string) => post<{ draft_id: string; status: string }>(`/api/v1/mailboxes/${mailboxId}/drafts/${draftId}/reject`, {}),
 	scheduleDraft: (mailboxId: string, draftId: string, scheduledAt: string) => post<{ draft_id: string; status: string; scheduled_at: string }>(`/api/v1/mailboxes/${mailboxId}/drafts/${draftId}/schedule`, { scheduledAt }),
-	sendApprovedDraft: (mailboxId: string, draftId: string, idempotencyKey: string) => 		post<{ status: string; draftId: string; sentId?: string }>(`/api/v1/mailboxes/${mailboxId}/drafts/${draftId}/send`, { idempotencyKey }, { headers: { "Idempotency-Key": idempotencyKey } }),
+	sendApprovedDraft: (mailboxId: string, draftId: string, idempotencyKey: string) =>
+		post<{ status: string; draftId: string; sentId?: string }>(`/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/drafts/${encodeURIComponent(draftId)}/send`,
+			{ idempotencyKey }, { headers: { "Idempotency-Key": idempotencyKey }, timeoutMs: 120_000 }),
 	replyToEmail: (mailboxId: string, emailId: string, email: unknown) =>
 		post<void>(`/api/v1/mailboxes/${mailboxId}/emails/${emailId}/reply`, email),
 	summarizeEmail: (mailboxId: string, emailId: string, thread?: boolean) =>

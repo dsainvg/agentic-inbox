@@ -4,6 +4,7 @@
 
 import { Banner, Button, Dialog, Text } from "@cloudflare/kumo";
 import ComposeFields from "./ComposeFields";
+import ComposeAttachments from "./ComposeAttachments";
 import { FloppyDiskIcon, PaperPlaneTiltIcon } from "@phosphor-icons/react";
 import { useParams } from "react-router";
 import { useComposeForm } from "~/hooks/useComposeForm";
@@ -31,6 +32,9 @@ export default function ComposeEmail() {
 		setSubject,
 		body,
 		setBody,
+		attachments,
+		addAttachments,
+		removeAttachment,
 		error,
 		isSavingDraft,
 		isSending,
@@ -42,7 +46,7 @@ export default function ComposeEmail() {
 	return (
 		<Dialog.Root
 			open={isComposeModalOpen}
-			onOpenChange={(open) => !open && !isSending && closeComposeModal()}
+			onOpenChange={(open) => !open && !isSending && !isSavingDraft && closeComposeModal()}
 		>
 			<Dialog size="lg" className="p-7 max-h-[85vh] overflow-y-auto bg-[#111111] border border-white/[0.08] rounded-2xl">
 				<Dialog.Title className="text-[17px] font-semibold text-white/90 mb-5">
@@ -63,6 +67,8 @@ export default function ComposeEmail() {
 							<RichTextEditor value={body} onChange={setBody} />
 						</div>
 					</div>
+					<ComposeAttachments attachments={attachments} addAttachments={addAttachments}
+						removeAttachment={removeAttachment} disabled={isSending || isSavingDraft} />
 					<div className="flex flex-wrap justify-between items-center gap-3 pt-2">
 						<Button
 							type="button"
@@ -70,7 +76,7 @@ export default function ComposeEmail() {
 							size="sm"
 							className="text-white/50 hover:text-white/80"
 							onClick={closeComposeModal}
-							disabled={isSending}
+							disabled={isSending || isSavingDraft}
 						>
 							Discard
 						</Button>
@@ -80,7 +86,7 @@ export default function ComposeEmail() {
 								variant="secondary"
 								size="sm"
 								loading={isSavingDraft}
-								disabled={isSending}
+								disabled={isSending || isSavingDraft}
 								icon={<FloppyDiskIcon size={14} />}
 								onClick={handleSaveDraft}
 							>

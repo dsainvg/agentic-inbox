@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { Miniflare } from "miniflare";
 import { SignJWT } from "jose";
+import PostalMime from "postal-mime";
+import { fileURLToPath } from "node:url";
 
 async function loadModule() {
 	const result = await build({
@@ -66,16 +68,18 @@ test("keeps mail storage usable when no attachment backend is configured", async
 	assert.deepEqual(result, []);
 });
 
-test("inbound email keeps conversations in D1 and opens its R2 attachments from authorized mailbox views", async (t) => {
+async function mailboxWorker(t) {
 	const bundle = await build({
 		stdin: {
 			resolveDir: process.cwd(),
 			contents: `
 				import worker from "./workers/app";
 				import { ensureDbInitialized } from "./workers/db/init";
+				import { capturedMessages } from "./tests/smtp-socket-fixture";
 				export default {
 					async fetch(request, env, ctx) {
 						const path = new URL(request.url).pathname;
+						if (path === "/__test/smtp") return Response.json(capturedMessages);
 						if (path === "/__test/init") {
 							await ensureDbInitialized(env.DB);
 							return new Response(null, { status: 204 });
@@ -114,6 +118,9 @@ test("inbound email keeps conversations in D1 and opens its R2 attachments from 
 				builder.onResolve({ filter: /^(react-router|agents|\.\/(agent|mcp)\/index|virtual:react-router\/server-build)$/ },
 					({ path }) => ({ path, namespace: "fixture" }));
 				builder.onLoad({ filter: /.*/, namespace: "fixture" }, ({ path }) => ({ contents: stubs[path] }));
+				builder.onResolve({ filter: /^cloudflare:sockets$/ }, () => ({
+					path: fileURLToPath(new URL("./smtp-socket-fixture.ts", import.meta.url)),
+				}));
 			},
 		}],
 	});
@@ -125,13 +132,15 @@ test("inbound email keeps conversations in D1 and opens its R2 attachments from 
 		compatibilityFlags: ["nodejs_compat"],
 		d1Databases: ["DB"],
 		r2Buckets: ["ATTACHMENTS"],
-		bindings: { SESSION_SECRET: secret },
+		bindings: { SESSION_SECRET: secret, SMTP_USER: "smtp@example.com", SMTP_PASS: "fixture", SMTP_HOST: "smtp.example.com" },
 		outboundService: () => new Response("External I/O disabled", { status: 503 }),
 	});
 	t.after(() => mf.dispose());
-	const request = (path, { token, ...init } = {}) => mf.dispatchFetch(`http://localhost${path}`, {
-		...init, headers: token ? { Cookie: `session=${token}` } : undefined,
-	});
+	const request = (path, { token, headers, ...init } = {}) => {
+		const requestHeaders = new Headers(headers);
+		if (token) requestHeaders.set("Cookie", `session=${token}`);
+		return mf.dispatchFetch(`http://localhost${path}`, { ...init, headers: requestHeaders });
+	};
 	assert.equal((await request("/__test/init")).status, 204);
 	const db = await mf.getD1Database("DB");
 	const bucket = await mf.getR2Bucket("ATTACHMENTS");
@@ -152,7 +161,11 @@ test("inbound email keeps conversations in D1 and opens its R2 attachments from 
 		.setExpirationTime("1h").sign(new TextEncoder().encode(secret));
 	const owner = await token("admin");
 	const reader = await token("reader");
+	return { request, db, bucket, owner, reader };
+}
 
+test("inbound email keeps conversations in D1 and opens its R2 attachments from authorized mailbox views", async (t) => {
+	const { request, db, bucket, owner, reader } = await mailboxWorker(t);
 	const raw = [
 		"From: Sender <sender@example.com>",
 		"To: a@example.com",
@@ -228,4 +241,107 @@ test("inbound email keeps conversations in D1 and opens its R2 attachments from 
 	assert.equal((await request("/__test/cron")).status, 204);
 	assert.equal(await bucket.head(file.r2_key), null);
 	assert.equal(await db.prepare("SELECT COUNT(*) AS count FROM r2_attachment_deletions").first("count"), 0);
+});
+
+test("composer files survive editing a draft and reach SMTP and Sent exactly once", async (t) => {
+	const { request, db, bucket, owner, reader } = await mailboxWorker(t);
+	const route = "/api/v1/mailboxes/a%40example.com";
+	const post = async (path, payload, token = owner) => {
+		const form = payload instanceof FormData
+			? new Request("http://localhost", { method: "POST", body: payload })
+			: null;
+		return request(path, {
+			method: "POST", token,
+			body: form ? await form.arrayBuffer() : JSON.stringify(payload),
+			headers: form?.headers ?? { "Content-Type": "application/json" },
+		});
+	};
+	const upload = (draft, files) => {
+		const form = new FormData();
+		form.set("draft", JSON.stringify(draft));
+		for (const file of files) form.append("files", file);
+		return form;
+	};
+	await db.prepare(`INSERT INTO emails (id, mailbox_id, folder_id, subject, date, thread_id, message_id, email_references)
+		VALUES ('original', 'a@example.com', 'inbox', 'Question', datetime('now'), 'question-thread', 'question@example.com', '["root@example.com"]')`).run();
+	const draft = {
+		draft_id: "compose-draft",
+		to: '"Tester, One" <one@example.com>, two@example.com',
+		cc: "copy@example.com",
+		bcc: "hidden@example.com",
+		subject: "Re: Question",
+		body: "<p>See the attached files.</p>\n.line starting with a dot",
+		in_reply_to: "original",
+		thread_id: "question-thread",
+	};
+	const doc = new File(["A report"], "résumé.txt", { type: "text/plain" });
+	const removed = new File(["Remove this file"], "removed.txt", { type: "text/plain" });
+	const binary = Uint8Array.from({ length: 29_301 }, (_, index) => index % 256);
+	const longName = "資料".repeat(18) + ".zip";
+	const zip = new File([binary], longName, { type: "application/zip" });
+	const firstUpload = upload(draft, [doc, removed]);
+	assert.equal((await post(`${route}/drafts`, firstUpload, reader)).status, 403);
+	const savedResponse = await post(`${route}/drafts`, firstUpload);
+	assert.equal(savedResponse.status, 201, await savedResponse.clone().text());
+	const saved = await savedResponse.json();
+	assert.equal(saved.attachments.length, 2);
+	assert.equal((await db.prepare("SELECT body FROM emails WHERE id = ?").bind(saved.draft_id).first("body")), draft.body);
+	assert.equal((await bucket.list()).objects.length, 2);
+	const savedText = saved.attachments.find((file) => file.filename === doc.name);
+	const savedRemoved = saved.attachments.find((file) => file.filename === removed.name);
+	const removedKey = await db.prepare("SELECT r2_key FROM attachments WHERE id = ?").bind(savedRemoved.id).first("r2_key");
+
+	const otherRoute = "/api/v1/mailboxes/b%40example.com";
+	assert.equal((await post(`${otherRoute}/drafts`, { ...draft, draft_id: "other", retained_attachment_ids: [savedText.id] })).status, 409);
+	const tooLarge = new File([new Uint8Array(10 * 1024 * 1024 + 1)], "too-large.bin");
+	const oversized = await post(`${route}/drafts`, upload({ ...draft, draft_id: "oversized" }, [tooLarge]));
+	assert.equal(oversized.status, 422, await oversized.clone().text());
+
+	const edit = await post(`${route}/drafts`, upload({ ...draft, retained_attachment_ids: [savedText.id] }, [zip]));
+	assert.equal(edit.status, 201, await edit.clone().text());
+	const updated = await edit.json();
+	assert.deepEqual(updated.attachments.map((file) => file.filename).sort(), [doc.name, zip.name].sort());
+	assert.ok(updated.attachments.some((file) => file.id === savedText.id));
+	assert.equal(await db.prepare("SELECT COUNT(*) AS count FROM attachments WHERE email_id = ?").bind(draft.draft_id).first("count"), 2);
+	assert.equal((await request("/__test/cron")).status, 204);
+	assert.equal(await bucket.head(removedKey), null);
+	assert.equal((await bucket.list()).objects.length, 2);
+
+	const draftRoute = `${route}/drafts/${draft.draft_id}`;
+	const reopened = await request(`${route}/emails/${draft.draft_id}`, { token: owner });
+	assert.deepEqual((await reopened.json()).attachments, updated.attachments);
+	assert.equal((await post(`${draftRoute}/send`, { idempotencyKey: "unapproved" })).status, 409);
+	assert.equal((await post(`${draftRoute}/approve`, { revision: saved.revision })).status, 409);
+	assert.equal((await post(`${draftRoute}/approve`, { revision: updated.revision })).status, 200);
+	const sendPayload = { idempotencyKey: "send-key" };
+	const sentResponse = await post(`${draftRoute}/send`, sendPayload);
+	assert.equal(sentResponse.status, 200, await sentResponse.clone().text());
+	const sent = await sentResponse.json();
+	assert.equal(sent.sentId, draft.draft_id);
+	assert.equal((await post(`${draftRoute}/send`, sendPayload)).status, 200);
+	const captured = await (await request("/__test/smtp")).json();
+	assert.equal(captured.length, 1);
+	assert.deepEqual(captured[0].recipients, ["one@example.com", "two@example.com", "copy@example.com", "hidden@example.com"]);
+	const delivered = await PostalMime.parse(captured[0].data);
+	assert.equal(delivered.subject, draft.subject);
+	assert.equal(delivered.bcc, undefined);
+	assert.equal(delivered.inReplyTo, "<question@example.com>");
+	assert.equal(delivered.references, "<root@example.com> <question@example.com>");
+	assert.match(delivered.html, /\.line starting with a dot/);
+	assert.equal(delivered.attachments.length, 2);
+	const deliveredText = delivered.attachments.find((file) => file.filename === doc.name);
+	assert.equal(new TextDecoder().decode(deliveredText.content), "A report");
+	const deliveredZip = delivered.attachments.find((file) => file.filename === zip.name);
+	assert.equal(deliveredZip.mimeType, "application/zip");
+	assert.deepEqual(new Uint8Array(deliveredZip.content), binary);
+
+	const sentPath = `${route}/emails/${sent.sentId}`;
+	const sentEmail = await (await request(sentPath, { token: owner })).json();
+	assert.equal(sentEmail.folder_id, "sent");
+	assert.deepEqual(sentEmail.attachments, updated.attachments);
+	const sentZip = sentEmail.attachments.find((file) => file.filename === zip.name);
+	const zipResponse = await request(`${sentPath}/attachments/${sentZip.id}`, { token: owner });
+	assert.equal(zipResponse.status, 200);
+	assert.match(zipResponse.headers.get("Content-Disposition"), /^attachment;/);
+	assert.deepEqual(new Uint8Array(await zipResponse.arrayBuffer()), binary);
 });

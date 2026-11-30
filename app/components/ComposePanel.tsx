@@ -4,6 +4,7 @@
 
 import { Banner, Button } from "@cloudflare/kumo";
 import ComposeFields from "./ComposeFields";
+import ComposeAttachments from "./ComposeAttachments";
 import {
 	FloppyDiskIcon,
 	PaperPlaneTiltIcon,
@@ -36,6 +37,9 @@ export default function ComposePanel() {
 		setSubject,
 		body,
 		setBody,
+		attachments,
+		addAttachments,
+		removeAttachment,
 		error,
 		isSavingDraft,
 		isSending,
@@ -99,7 +103,7 @@ export default function ComposePanel() {
 						size="sm"
 						icon={<XIcon size={18} />}
 						onClick={closeCompose}
-						disabled={isSending}
+					disabled={isSending || isSavingDraft}
 						aria-label="Close compose"
 					/>
 				</div>
@@ -174,6 +178,8 @@ export default function ComposePanel() {
 							onChange={setBody}
 						/>
 					</div>
+					<ComposeAttachments attachments={attachments} addAttachments={addAttachments}
+						removeAttachment={removeAttachment} disabled={isSending || isSavingDraft} />
 				</div>
 
 				{/* Footer actions */}
@@ -185,7 +191,7 @@ export default function ComposePanel() {
 							size="sm"
 							className="text-white/50 hover:text-white/80"
 							onClick={closeCompose}
-							disabled={isSending}
+							disabled={isSending || isSavingDraft}
 						>
 							Discard
 						</Button>
@@ -195,7 +201,7 @@ export default function ComposePanel() {
 								variant="secondary"
 								size="sm"
 								loading={isSavingDraft}
-								disabled={isSending}
+								disabled={isSending || isSavingDraft}
 								icon={<FloppyDiskIcon size={14} />}
 								onClick={handleSaveDraft}
 							>

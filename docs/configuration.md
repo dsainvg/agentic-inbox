@@ -98,6 +98,8 @@ npx wrangler r2 bucket create agentic-inbox-attachments
 
 Keep the bucket private. Attachment links use the app's session and mailbox permissions. Supported PDFs, images, and text files open in a new tab. The existing MIME allowlist and 10 MiB per-file limit apply.
 
+The composer uses R2 to store draft and sent attachments. A message can contain up to 20 files, with a 10 MiB per-file limit and an 18 MiB total. If a scanner is configured, files must pass the scan before they can be saved to the draft.
+
 Deployments without an R2 binding can use the `APPWRITE_*` fallback. With neither backend configured, incoming messages are saved without attachment files. Existing Appwrite attachments remain readable while those credentials are configured.
 
 The app's SQL backup omits attachment files and metadata. A full restore removes existing attachment references and queues their R2 objects for deletion.

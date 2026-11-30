@@ -77,7 +77,12 @@ export function generateMessageId(fromDomain: string): {
 /**
  * Build the References chain and In-Reply-To from an original email.
  */
-export function buildReferencesChain(original: EmailFull): {
+export function buildReferencesChain(original: {
+	id: string;
+	message_id?: string | null;
+	email_references?: string | null;
+	thread_id?: string | null;
+}): {
 	originalMsgId: string;
 	references: string[];
 	threadId: string;

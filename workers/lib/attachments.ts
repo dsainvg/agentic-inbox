@@ -88,13 +88,15 @@ export async function getAttachmentObject(env: Env, backend: StorageBackend, key
 	return response.body;
 }
 
-async function runScan(env: Env, endpoint: string, bytes: Uint8Array, mimeType: string): Promise<"available" | "quarantined"> {
+export async function scanAttachment(env: Env, bytes: ArrayBuffer, mimeType: string): Promise<"available" | "quarantined"> {
+	const endpoint = env.ATTACHMENT_SCAN_ENDPOINT;
+	if (!endpoint) return "available";
 	try {
 		const response = await fetch(endpoint, {
 			method: "POST",
 			signal: AbortSignal.timeout(30_000),
 			headers: { "Content-Type": mimeType, ...(env.ATTACHMENT_SCAN_TOKEN ? { Authorization: `Bearer ${env.ATTACHMENT_SCAN_TOKEN}` } : {}) },
-			body: bytes.buffer as ArrayBuffer,
+			body: bytes,
 		});
 		if (!response.ok) return "quarantined";
 		const result = await response.json().catch(() => null) as { clean?: unknown } | null;
@@ -134,8 +136,7 @@ export async function storeAttachments(env: Env, mailboxId: string, emailId: str
 		if (allowed) {
 			try {
 				await adapter.put(objectKey, bytes, filename, attachment.mimeType);
-				const scanEndpoint = env.ATTACHMENT_SCAN_ENDPOINT;
-				scanStatus = scanEndpoint ? await runScan(env, scanEndpoint, bytes, attachment.mimeType) : "available";
+				scanStatus = await scanAttachment(env, bytes.buffer as ArrayBuffer, attachment.mimeType);
 			} catch (error) {
 				console.error("Attachment upload failed:", error);
 				scanStatus = "failed";

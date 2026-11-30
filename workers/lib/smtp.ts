@@ -3,21 +3,21 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 import { connect } from "cloudflare:sockets";
+import { addressParser } from "postal-mime";
+import { smtpMessageChunks, type SmtpMessage } from "./smtp-message";
 
-export interface SendSmtpOptions {
+export interface SendSmtpOptions extends SmtpMessage {
 	host?: string;
 	port?: number | string;
 	user?: string;
 	pass?: string;
-	from: string;
-	to: string | string[];
-	cc?: string | string[];
 	bcc?: string | string[];
-	replyTo?: string;
-	subject: string;
-	html?: string;
-	text?: string;
-	headers?: Record<string, string>;
+}
+
+export class SmtpDeliveryUncertainError extends Error {
+	constructor(cause: unknown) {
+		super("The mail server did not confirm delivery. Check with your mail provider before trying again.", { cause });
+	}
 }
 
 /**
@@ -89,66 +89,28 @@ export async function sendSmtpEmail(options: SendSmtpOptions): Promise<{ message
 		await sendCommand(`MAIL FROM:<${user}>`, 250);
 
 		// RCPT TO
-		const recipients = [
-			...(Array.isArray(options.to) ? options.to : [options.to]),
-			...(options.cc ? (Array.isArray(options.cc) ? options.cc : [options.cc]) : []),
-			...(options.bcc ? (Array.isArray(options.bcc) ? options.bcc : [options.bcc]) : []),
-		].filter(Boolean);
-
+		const recipients = [options.to, options.cc, options.bcc].flatMap((value) =>
+			addressParser([value ?? []].flat().join(", "), { flatten: true })
+				.flatMap(({ address }) => address && !/[\r\n<>]/.test(address) ? [address] : []),
+		);
+		if (!recipients.length) throw new Error("No valid SMTP recipients");
 		for (const rcpt of recipients) {
-			const emailMatch = rcpt.match(/<([^>]+)>/) || [null, rcpt.trim()];
-			const cleanRcpt = emailMatch[1] || rcpt.trim();
-			await sendCommand(`RCPT TO:<${cleanRcpt}>`, 250);
+			await sendCommand(`RCPT TO:<${rcpt}>`, 250);
 		}
 
 		// DATA
 		await sendCommand("DATA", 354);
 
-		const boundary = "=====" + crypto.randomUUID() + "=====";
 		const messageId = `<${crypto.randomUUID()}@${host}>`;
-
-		const headers: string[] = [
-			`From: ${options.from.includes("<") ? options.from : `<${options.from}>`}`,
-			`To: ${Array.isArray(options.to) ? options.to.join(", ") : options.to}`,
-			`Subject: ${options.subject}`,
-			`Message-ID: ${messageId}`,
-			`Date: ${new Date().toUTCString()}`,
-			`MIME-Version: 1.0`,
-		];
-
-		if (options.cc) {
-			headers.push(`Cc: ${Array.isArray(options.cc) ? options.cc.join(", ") : options.cc}`);
-		}
-		if (options.replyTo) {
-			headers.push(`Reply-To: ${options.replyTo}`);
-		}
-		if (options.headers) {
-			for (const [k, v] of Object.entries(options.headers)) {
-				headers.push(`${k}: ${v}`);
-			}
-		}
-
-		let mimeBody = "";
-		if (options.html && options.text) {
-			headers.push(`Content-Type: multipart/alternative; boundary="${boundary}"`);
-			mimeBody =
-				`--${boundary}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${options.text}\r\n` +
-				`--${boundary}\r\nContent-Type: text/html; charset=utf-8\r\n\r\n${options.html}\r\n` +
-				`--${boundary}--`;
-		} else if (options.html) {
-			headers.push(`Content-Type: text/html; charset=utf-8`);
-			mimeBody = options.html;
-		} else {
-			headers.push(`Content-Type: text/plain; charset=utf-8`);
-			mimeBody = options.text || "";
-		}
-
-		const stuffedBody = mimeBody.replace(/\r\n\./g, "\r\n..");
-		const fullData = headers.join("\r\n") + "\r\n\r\n" + stuffedBody + "\r\n.\r\n";
-
 		const encoder = new TextEncoder();
-		await writer.write(encoder.encode(fullData));
-		const dataRes = await readResponse();
+		for (const chunk of smtpMessageChunks(options, messageId)) await writer.write(encoder.encode(chunk));
+		let dataRes: Awaited<ReturnType<typeof readResponse>>;
+		try {
+			await writer.write(encoder.encode(".\r\n"));
+			dataRes = await readResponse();
+		} catch (error) {
+			throw new SmtpDeliveryUncertainError(error);
+		}
 		if (dataRes.code !== 250) {
 			throw new Error(`SMTP DATA Error: ${dataRes.text}`);
 		}

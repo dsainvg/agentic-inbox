@@ -115,19 +115,25 @@ test("login is password only", () => {
   assert.match(api, /login: \(password: string\) =>/);
 });
 
-test("available attachment links open a new tab and unavailable files have no link", async () => {
+async function loadAttachmentComponent(file) {
   const icons = await import("@phosphor-icons/react");
   const attachmentBundle = await build({
-    entryPoints: [join(root, "app/components/EmailAttachmentList.tsx")],
+    entryPoints: [join(root, "app/components", file)],
     tsconfig: join(root, "tsconfig.cloudflare.json"),
     bundle: true, write: false, platform: "node", format: "cjs", packages: "external", jsx: "automatic",
   });
   const attachmentModule = { exports: {} };
   const require = createRequire(import.meta.url);
   new Function("require", "module", "exports", attachmentBundle.outputFiles[0].text)(
-    (id) => id === "@phosphor-icons/react" ? icons : require(id), attachmentModule, attachmentModule.exports,
+    (id) => id === "@phosphor-icons/react" ? icons : id === "@cloudflare/kumo" ? kumo : require(id),
+    attachmentModule, attachmentModule.exports,
   );
-  const html = renderToStaticMarkup(React.createElement(attachmentModule.exports.default, {
+  return attachmentModule.exports.default;
+}
+
+test("available attachment links open a new tab and unavailable files have no link", async () => {
+  const EmailAttachmentList = await loadAttachmentComponent("EmailAttachmentList.tsx");
+  const html = renderToStaticMarkup(React.createElement(EmailAttachmentList, {
     mailboxId: "a@example.com", emailId: "message-1",
     attachments: [
       { id: "pdf", filename: "report.pdf", mimetype: "application/pdf", size: 128, scanStatus: "available" },
@@ -140,6 +146,20 @@ test("available attachment links open a new tab and unavailable files have no li
   }
   assert.doesNotMatch(html, /attachments\/blocked|\sdownload[= >]/);
   assert.match(html, /Unavailable/);
+});
+
+test("both composers share a multiple-file picker and accessible removal controls", async () => {
+  for (const file of ["ComposeEmail.tsx", "ComposePanel.tsx"])
+    assert.match(source(`components/${file}`), /<ComposeAttachments/);
+  const ComposeAttachments = await loadAttachmentComponent("ComposeAttachments.tsx");
+  const html = renderToStaticMarkup(React.createElement(ComposeAttachments, {
+    attachments: [{ id: "one", name: "report.pdf", size: 1024 }],
+    addAttachments() {}, removeAttachment() {}, disabled: false,
+  }));
+  assert.match(html, /<input[^>]+type="file"[^>]+multiple/);
+  assert.match(html, /Attach files/);
+  assert.match(html, /aria-label="Remove report.pdf"/);
+  assert.match(html, /1 KB/);
 });
 
 const compiler = await compile(source("index.css"), { base: join(root, "app"), onDependency() {} });

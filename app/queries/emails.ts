@@ -3,7 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import api from "~/services/api";
+import api, { type DraftInput } from "~/services/api";
 import type { Email } from "~/types";
 import { queryKeys } from "./keys";
 
@@ -240,19 +240,25 @@ export function useSaveDraft() {
 		mutationFn: ({
 			mailboxId,
 			draft,
+			files,
 		}: {
 			mailboxId: string;
-			draft: {
-				to?: string;
-				cc?: string;
-				bcc?: string;
-				subject?: string;
-				body: string;
-				in_reply_to?: string;
-				thread_id?: string;
-				draft_id?: string;
-			};
-		}) => api.saveDraft(mailboxId, draft),
+			draft: DraftInput;
+			files?: File[];
+		}) => api.saveDraft(mailboxId, draft, files),
+		onSuccess: (_data, { mailboxId }) => invalidate(mailboxId),
+	});
+}
+
+export function useApproveAndSendDraft() {
+	const invalidate = useInvalidateEmailData();
+	return useMutation({
+		mutationFn: async ({ mailboxId, draftId, idempotencyKey, revision }: {
+			mailboxId: string; draftId: string; idempotencyKey: string; revision?: string;
+		}) => {
+			await api.approveDraft(mailboxId, draftId, revision);
+			return api.sendApprovedDraft(mailboxId, draftId, idempotencyKey);
+		},
 		onSuccess: (_data, { mailboxId }) => invalidate(mailboxId),
 	});
 }

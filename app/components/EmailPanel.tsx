@@ -14,7 +14,7 @@ import SingleMessageView from "~/components/email-panel/SingleMessageView";
 import ThreadMessage from "~/components/email-panel/ThreadMessage";
 import { splitEmailList } from "~/lib/utils";
 import api from "~/services/api";
-import { useDeleteEmail, useEmail, useMoveEmail, useSummarizeEmail, useThreadReplies, useUpdateEmail } from "~/queries/emails";
+import { useApproveAndSendDraft, useDeleteEmail, useEmail, useMoveEmail, useSummarizeEmail, useThreadReplies, useUpdateEmail } from "~/queries/emails";
 import { useFolders } from "~/queries/folders";
 import { useMailbox } from "~/queries/mailboxes";
 import { useUIStore } from "~/hooks/useUIStore";
@@ -39,6 +39,7 @@ export default function EmailPanel({ emailId }: { emailId: string }) {
 	const updateEmail = useUpdateEmail();
 	const deleteEmailMut = useDeleteEmail();
 	const moveEmailMut = useMoveEmail();
+	const sendDraftMut = useApproveAndSendDraft();
 	const summarizeMut = useSummarizeEmail();
 	const { data: folders = [] } = useFolders(mailboxId) as { data?: Folder[] };
 	const { data: currentMailbox } = useMailbox(mailboxId) as {
@@ -163,8 +164,7 @@ export default function EmailPanel({ emailId }: { emailId: string }) {
 			if (!target.recipient) { toastManager.add({ title: "Cannot send: no recipient set on this draft.", variant: "error" }); return; }
 			const toRecipients = splitEmailList(target.recipient);
 			if (toRecipients.length === 0) { toastManager.add({ title: "Cannot send: no valid recipient set on this draft.", variant: "error" }); return; }
-			await api.approveDraft(mailboxId, target.id);
-			await api.sendApprovedDraft(mailboxId, target.id, crypto.randomUUID());
+			await sendDraftMut.mutateAsync({ mailboxId, draftId: target.id, idempotencyKey: crypto.randomUUID(), revision: target.date });
 			toastManager.add({ title: "Email sent!" });
 			if (isDraftFolder) closePanel();
 		} catch (err) {

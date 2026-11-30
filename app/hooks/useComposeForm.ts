@@ -6,6 +6,8 @@ import { replySubject } from "shared/email-subject";
 import { useKumoToastManager } from "@cloudflare/kumo";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { formatQuotedDate } from "shared/dates";
+import { composeAttachmentError } from "shared/attachment-limits";
+import type { ComposeAttachment } from "~/components/ComposeAttachments";
 import {
 	buildQuotedReplyBlock,
 	escapeHtml,
@@ -15,7 +17,7 @@ import {
 	stripHtml,
 	toEmailListValue,
 } from "~/lib/utils";
-import { useDeleteEmail, useForwardEmail, useReplyToEmail, useSaveDraft, useSendEmail } from "~/queries/emails";
+import { useApproveAndSendDraft, useForwardEmail, useReplyToEmail, useSaveDraft, useSendEmail } from "~/queries/emails";
 import { useMailbox } from "~/queries/mailboxes";
 import { useUIStore } from "~/hooks/useUIStore";
 
@@ -170,9 +172,9 @@ export function useComposeForm(mailboxId?: string, _folder?: string) {
 	const { data: currentMailbox } = useMailbox(mailboxId);
 	const sendEmailMutation = useSendEmail();
 	const saveDraftMutation = useSaveDraft();
+	const sendDraftMutation = useApproveAndSendDraft();
 	const replyMutation = useReplyToEmail();
 	const forwardMutation = useForwardEmail();
-	const deleteEmailMutation = useDeleteEmail();
 
 	const [to, setTo] = useState("");
 	const [cc, setCc] = useState("");
@@ -180,10 +182,13 @@ export function useComposeForm(mailboxId?: string, _folder?: string) {
 	const [showCcBcc, setShowCcBcc] = useState(false);
 	const [subject, setSubject] = useState("");
 	const [body, setBody] = useState("");
+	const [attachments, setAttachments] = useState<ComposeAttachment[]>([]);
 	const [error, setError] = useState<string | null>(null);
 	const [isSavingDraft, setIsSavingDraft] = useState(false);
 	const [isSending, setIsSending] = useState(false);
 	const lastInitializedOptionsRef = useRef<typeof composeOptions | null>(null);
+	const draftIdRef = useRef<string | null>(null);
+	const busy = useRef(false);
 	const isDraftEdit = !!composeOptions.draftEmail;
 
 	const formTitle = useMemo(() => {
@@ -209,21 +214,60 @@ export function useComposeForm(mailboxId?: string, _folder?: string) {
 		setShowCcBcc(initialFields.showCcBcc);
 		setSubject(initialFields.subject);
 		setBody(initialFields.body);
+		draftIdRef.current = composeOptions.draftEmail?.id ?? null;
+		setAttachments(composeOptions.draftEmail?.attachments?.map(({ id, filename, size }) => ({ id, name: filename, size })) ?? []);
 	}, [composeOptions, currentMailbox?.email, sigBlock]);
 
-	const handleSaveDraft = async () => {
-		if (!mailboxId || isSending) return; setIsSavingDraft(true); setError(null);
-		try {
-			await saveDraftMutation.mutateAsync({ mailboxId, draft: {
+	const addAttachments = (files: File[]) => {
+		if (busy.current || files.length === 0) return;
+		const limitError = composeAttachmentError([...attachments, ...files]);
+		setError(limitError);
+		if (!limitError) {
+			setAttachments([...attachments, ...files.map((file) => ({
+				id: crypto.randomUUID(), name: file.name, size: file.size, file,
+			}))]);
+		}
+	};
+
+	const removeAttachment = (id: string) => {
+		if (busy.current) return;
+		setAttachments((current) => current.filter((attachment) => attachment.id !== id));
+		setError(null);
+	};
+
+	const persistDraft = async (mailbox: string) => {
+		const mode = composeOptions.mode;
+		const reply = mode === "reply" || mode === "reply-all";
+		const draftId = draftIdRef.current ??= crypto.randomUUID();
+		const fromName = currentMailbox?.settings?.fromName || currentMailbox?.name;
+		const result = await saveDraftMutation.mutateAsync({
+			mailboxId: mailbox,
+			draft: {
 				to,
 				cc: cc || undefined,
 				bcc: bcc || undefined,
 				subject,
 				body,
-				in_reply_to: composeOptions.originalEmail?.id || composeOptions.draftEmail?.in_reply_to || undefined,
-				thread_id: composeOptions.originalEmail?.thread_id || composeOptions.draftEmail?.thread_id || undefined,
-				draft_id: composeOptions.draftEmail?.id || undefined,
-			} });
+				from: fromName ? { email: mailbox, name: fromName } : undefined,
+				in_reply_to: reply ? composeOptions.originalEmail?.id || composeOptions.draftEmail?.in_reply_to : null,
+				thread_id: (reply ? composeOptions.originalEmail?.thread_id || composeOptions.originalEmail?.id : null)
+					|| composeOptions.draftEmail?.thread_id || undefined,
+				draft_id: draftId,
+				retained_attachment_ids: attachments.filter((attachment) => !attachment.file).map(({ id }) => id),
+			},
+			files: attachments.flatMap(({ file }) => file ? [file] : []),
+		});
+		setAttachments(result.attachments.map(({ id, filename, size }) => ({ id, name: filename, size })));
+		return result;
+	};
+
+	const handleSaveDraft = async () => {
+		if (!mailboxId || busy.current) return;
+		busy.current = true;
+		setIsSavingDraft(true);
+		setError(null);
+		try {
+			await persistDraft(mailboxId);
 			toastManager.add({ title: "Draft saved!" });
 		}
 		catch (err: unknown) {
@@ -231,11 +275,14 @@ export function useComposeForm(mailboxId?: string, _folder?: string) {
 			setError(message);
 			toastManager.add({ title: message, variant: "error" });
 		}
-		finally { setIsSavingDraft(false); }
+		finally {
+			busy.current = false;
+			setIsSavingDraft(false);
+		}
 	};
 
 	const handleSend = async (e: FormEvent, onClose: () => void) => {
-		e.preventDefault(); if (isSending) return; setError(null);
+		e.preventDefault(); if (busy.current) return; setError(null);
 		if (!currentMailbox || !mailboxId) { setError("No mailbox selected."); return; }
 		const toRecipients = splitEmailList(to);
 		if (toRecipients.length === 0) { setError("Add at least one recipient."); return; }
@@ -251,18 +298,32 @@ export function useComposeForm(mailboxId?: string, _folder?: string) {
 			html: body,
 			text: htmlToPlainText(body),
 		};
-		const draftId = composeOptions.draftEmail?.id; const mode = composeOptions.mode; const originalId = composeOptions.originalEmail?.id || composeOptions.draftEmail?.in_reply_to;
+		const mode = composeOptions.mode;
+		const originalId = composeOptions.originalEmail?.id;
+		busy.current = true;
 		setIsSending(true); toastManager.add({ title: "Sending email..." });
+		let draftSaved = false;
 		try {
-			if ((mode === "reply" || mode === "reply-all") && originalId) await replyMutation.mutateAsync({ mailboxId, emailId: originalId, email: emailData });
+			if (attachments.length > 0 || draftIdRef.current) {
+				const { draft_id: draftId, revision } = await persistDraft(mailboxId);
+				draftSaved = true;
+				await sendDraftMutation.mutateAsync({ mailboxId, draftId, revision, idempotencyKey: crypto.randomUUID() });
+			}
+			else if ((mode === "reply" || mode === "reply-all") && originalId) await replyMutation.mutateAsync({ mailboxId, emailId: originalId, email: emailData });
 			else if (mode === "forward" && originalId) await forwardMutation.mutateAsync({ mailboxId, emailId: originalId, email: emailData });
 			else await sendEmailMutation.mutateAsync({ mailboxId, email: emailData });
-			if (draftId) deleteEmailMutation.mutate({ mailboxId, id: draftId });
 			toastManager.add({ title: "Email sent!" });
 			onClose();
-		} catch (err: unknown) { const message = (err instanceof Error ? err.message : null) || "Failed to send email."; setError(message); toastManager.add({ title: message, variant: "error" }); }
-		finally { setIsSending(false); }
+		} catch (err: unknown) {
+			const failure = err instanceof Error ? err.message : "Failed to send email.";
+			const message = draftSaved ? `Draft saved. ${failure}` : failure;
+			setError(message);
+			toastManager.add({ title: message, variant: "error" });
+		} finally {
+			busy.current = false;
+			setIsSending(false);
+		}
 	};
 
-	return { to, setTo, cc, setCc, bcc, setBcc, showCcBcc, setShowCcBcc, subject, setSubject, body, setBody, error, setError, isSavingDraft, isSending, formTitle, handleSaveDraft, handleSend, closeCompose, closePanel };
+	return { to, setTo, cc, setCc, bcc, setBcc, showCcBcc, setShowCcBcc, subject, setSubject, body, setBody, attachments, addAttachments, removeAttachment, error, setError, isSavingDraft, isSending, formTitle, handleSaveDraft, handleSend, closeCompose, closePanel };
 }
