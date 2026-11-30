@@ -116,8 +116,46 @@ async function migrateAttachments(db: D1Database) {
 	const columns = await db.prepare(`PRAGMA table_info(attachments)`).all<{ name: string }>();
 	if (columns.results.length === 0) return;
 	if (!columns.results.some((column) => column.name === "storage_backend")) {
-		await db.prepare("ALTER TABLE attachments ADD COLUMN storage_backend TEXT NOT NULL DEFAULT 'r2'").run();
+		try {
+			await db.prepare("ALTER TABLE attachments ADD COLUMN storage_backend TEXT NOT NULL DEFAULT 'r2'").run();
+		} catch (error) {
+			const current = await db.prepare("PRAGMA table_info(attachments)").all<{ name: string }>();
+			if (!current.results.some((column) => column.name === "storage_backend")) throw error;
+		}
 	}
+}
+
+async function initializeAttachmentCleanup(db: D1Database) {
+	await db.batch([
+		db.prepare(`CREATE TABLE IF NOT EXISTS r2_attachment_deletions (
+			object_key TEXT PRIMARY KEY,
+			delete_after TEXT NOT NULL
+		)`),
+		db.prepare(`CREATE INDEX IF NOT EXISTS idx_r2_attachment_deletions_due
+			ON r2_attachment_deletions(delete_after)`),
+		db.prepare(`CREATE INDEX IF NOT EXISTS idx_r2_attachments_pending
+			ON attachments(created_at) WHERE storage_backend = 'r2' AND scan_status = 'pending'`),
+		db.prepare(`CREATE TRIGGER IF NOT EXISTS queue_r2_attachment_deletion AFTER DELETE ON attachments
+			WHEN OLD.storage_backend = 'r2'
+			BEGIN
+				INSERT OR IGNORE INTO r2_attachment_deletions (object_key, delete_after)
+				VALUES (OLD.r2_key, CASE WHEN OLD.scan_status = 'pending'
+					THEN datetime(OLD.created_at, '+15 minutes') ELSE datetime('now') END);
+			END`),
+		db.prepare(`CREATE TRIGGER IF NOT EXISTS delete_unreferenced_attachments AFTER DELETE ON emails
+			BEGIN
+				DELETE FROM attachments
+				WHERE mailbox_id = OLD.mailbox_id
+				AND email_id = CASE WHEN OLD.id GLOB '*-c[1-9]'
+					THEN substr(OLD.id, 1, length(OLD.id) - 3) ELSE OLD.id END
+				AND NOT EXISTS (
+					SELECT 1 FROM emails
+					WHERE emails.mailbox_id = OLD.mailbox_id
+					AND emails.id BETWEEN attachments.email_id AND attachments.email_id || '-c9'
+					AND (emails.id = attachments.email_id OR emails.id GLOB attachments.email_id || '-c[1-9]')
+				);
+			END`),
+	]);
 }
 
 async function migrateEmails(db: D1Database) {
@@ -400,6 +438,7 @@ async function initialize(db: D1Database) {
 			`),
 		]);
 		await migrateAutomationRules(db);
+		await initializeAttachmentCleanup(db);
 		await migrateFolders(db);
 		await migrateUsers(db);
 		// Ensure standard system folders exist for all mailboxes

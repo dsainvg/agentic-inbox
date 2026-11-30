@@ -47,7 +47,7 @@ Attachment storage is optional. Priority is `ATTACHMENTS` (R2) → Appwrite → 
 | `DB` | D1 Database | `env.DB` | Primary data store — all mailbox, email, user, and hierarchy data |
 | `AI` | Workers AI | `env.AI` | LLM inference for the email agent |
 | `EmailAgent` | Durable Object | `env.EmailAgent` | Persistent WebSocket chat agent |
-| `ATTACHMENTS` | R2 Bucket (optional) | `env.ATTACHMENTS` | Stores inbound attachment bytes; create the bucket and add this binding to enable downloads. |
+| `ATTACHMENTS` | R2 Bucket | `env.ATTACHMENTS` | Private bucket for inbound attachment bytes. D1 stores messages and attachment metadata. |
 
 ### D1 database binding example
 
@@ -80,7 +80,9 @@ Attachment storage is optional. Priority is `ATTACHMENTS` (R2) → Appwrite → 
 "ai": { "binding": "AI" }
 ```
 
-### R2 attachment binding example
+### R2 attachment storage
+
+The checked-in Wrangler config binds `ATTACHMENTS` to `agentic-inbox-attachments`.
 
 ```jsonc
 "r2_buckets": [
@@ -88,13 +90,17 @@ Attachment storage is optional. Priority is `ATTACHMENTS` (R2) → Appwrite → 
 ]
 ```
 
-Create the bucket before deploying:
+For a new Cloudflare account, create the bucket before deploying:
 
 ```bash
-wrangler r2 bucket create agentic-inbox-attachments
+npx wrangler r2 bucket create agentic-inbox-attachments
 ```
 
-R2 remains the preferred backend. When the `ATTACHMENTS` binding is absent, configure the `APPWRITE_*` variables above; if neither is configured, mail storage continues normally and attachment bytes are simply not retained.
+Keep the bucket private. Attachment links use the app's session and mailbox permissions. Supported PDFs, images, and text files open in a new tab. The existing MIME allowlist and 10 MiB per-file limit apply.
+
+Deployments without an R2 binding can use the `APPWRITE_*` fallback. With neither backend configured, incoming messages are saved without attachment files. Existing Appwrite attachments remain readable while those credentials are configured.
+
+The app's SQL backup omits attachment files and metadata. A full restore removes existing attachment references and queues their R2 objects for deletion.
 
 ## Hierarchy & agent limits
 

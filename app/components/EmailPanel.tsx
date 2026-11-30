@@ -49,7 +49,6 @@ export default function EmailPanel({ emailId }: { emailId: string }) {
 	const [isSending, setIsSending] = useState(false);
 	const [sourceViewEmail, setSourceViewEmail] = useState<Email | null>(null);
 	const [expandedMessages, setExpandedMessages] = useState<Set<string>>(new Set());
-	const [previewImage, setPreviewImage] = useState<{ url: string; filename: string } | null>(null);
 	const [isSummaryOpen, setIsSummaryOpen] = useState(false);
 	const [summaryContent, setSummaryContent] = useState<string | null>(null);
 	const [summaryModel, setSummaryModel] = useState<string | null>(null);
@@ -243,7 +242,7 @@ export default function EmailPanel({ emailId }: { emailId: string }) {
 							<ThreadMessage
 								key={msg.id}
 								email={msg}
-								mailboxId={mailboxId}
+								mailboxId={msg.mailbox_id || mailboxId}
 								mailboxEmail={currentMailbox?.email}
 								isLast={idx === allMessages.length - 1}
 								isDraft={isDraft}
@@ -254,28 +253,20 @@ export default function EmailPanel({ emailId }: { emailId: string }) {
 								onEditDraft={isDraft ? () => handleEditDraft(msg) : undefined}
 								onDeleteDraft={isDraft ? () => handleDeleteDraft(msg) : undefined}
 								onViewSource={() => setSourceViewEmail(msg)}
-								onPreviewImage={(url, filename) =>
-									setPreviewImage({ url, filename })
-								}
 							/>
 						);
 					})
 				) : (
 					<SingleMessageView
 						email={email}
-						mailboxId={mailboxId}
-						onPreviewImage={(url, filename) =>
-							setPreviewImage({ url, filename })
-						}
+						mailboxId={email.mailbox_id || mailboxId}
 					/>
 				)}
 			</div>
 
 			<EmailPanelDialogs
 				sourceViewEmail={sourceViewEmail}
-				previewImage={previewImage}
 				onCloseSource={() => setSourceViewEmail(null)}
-				onClosePreview={() => setPreviewImage(null)}
 			/>
 		</div>
 	);

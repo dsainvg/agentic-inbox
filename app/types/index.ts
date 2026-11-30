@@ -57,6 +57,7 @@ export interface Attachment {
 	filename: string;
 	mimetype: string;
 	size: number;
+	scanStatus: "pending" | "available" | "quarantined" | "failed";
 	content_id?: string;
 	disposition?: string;
 }

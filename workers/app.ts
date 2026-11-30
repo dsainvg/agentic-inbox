@@ -10,6 +10,7 @@ import { app as apiApp, receiveEmail, type InboundEmailEvent } from "./index";
 import { auditApi } from "./routes/audit";
 import { usersApi } from "./routes/users";
 import { processScheduledDrafts } from "./lib/draft-service";
+import { processAttachmentDeletions } from "./lib/attachments";
 import { ensureDbInitialized } from "./db/init";
 import { validateApiKey } from "./lib/api-keys";
 import { verifySessionToken } from "./lib/session";
@@ -146,6 +147,7 @@ async function runMaintenance(env: Env): Promise<void> {
 		env.DB.prepare("DELETE FROM login_attempts WHERE bucket < CAST(strftime('%s', 'now') AS INTEGER) / 900 - 2"),
 		env.DB.prepare("DELETE FROM intake_attempts WHERE bucket < CAST(strftime('%s', 'now') AS INTEGER) / 60 - 2"),
 	]);
+	await processAttachmentDeletions(env);
 }
 
 export default {

@@ -11,10 +11,9 @@ import type { Email } from "~/types";
 interface SingleMessageViewProps {
   email: Email;
   mailboxId?: string;
-  onPreviewImage?: (url: string, filename: string) => void;
 }
 
-export default function SingleMessageView({ email, mailboxId, onPreviewImage }: SingleMessageViewProps) {
+export default function SingleMessageView({ email, mailboxId }: SingleMessageViewProps) {
   return (
     <div className="px-6 py-5 md:px-8">
       <div className="flex items-start gap-3 mb-6">
@@ -37,7 +36,6 @@ export default function SingleMessageView({ email, mailboxId, onPreviewImage }: 
         mailboxId={mailboxId}
         emailId={email.id}
         attachments={email.attachments}
-        onPreviewImage={onPreviewImage}
         className="mt-5"
       />
     </div>

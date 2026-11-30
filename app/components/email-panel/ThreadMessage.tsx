@@ -30,7 +30,6 @@ interface ThreadMessageProps {
 	onEditDraft?: () => void;
 	onDeleteDraft?: () => void;
 	onViewSource?: () => void;
-	onPreviewImage?: (url: string, filename: string) => void;
 }
 
 function Avatar({ isDraft, isSelf, sender }: { isDraft?: boolean; isSelf: boolean; sender?: string }) {
@@ -62,7 +61,6 @@ export default function ThreadMessage({
 	onEditDraft,
 	onDeleteDraft,
 	onViewSource,
-	onPreviewImage,
 }: ThreadMessageProps) {
 	const isSelf = Boolean(mailboxEmail && email.sender === mailboxEmail);
 	const containerClassName = `${!isLast ? "border-b border-white/[0.05]" : ""} ${isDraft ? "border-l-2 border-l-white/30 bg-white/[0.03]" : ""}`;
@@ -201,7 +199,6 @@ export default function ThreadMessage({
 					mailboxId={mailboxId}
 					emailId={email.id}
 					attachments={email.attachments}
-					onPreviewImage={onPreviewImage}
 					className="mt-4 md:ml-10"
 				/>
 			</div>

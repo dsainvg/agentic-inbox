@@ -170,12 +170,12 @@ export function rewriteInlineImages(
 	body: string,
 	mailboxId: string,
 	emailId: string,
-	attachments?: { id: string; content_id?: string | null; disposition?: string | null }[],
+	attachments?: Attachment[],
 ): string {
 	if (!body || !attachments?.length) return body;
 	let result = body;
 	for (const att of attachments) {
-		if (att.disposition === "inline" && att.content_id) {
+		if (att.content_id && att.scanStatus === "available") {
 			const url = getAttachmentUrl(mailboxId, emailId, att.id);
 			// Strip angle brackets from content_id if present
 			const cid = att.content_id.startsWith("<")
@@ -187,25 +187,10 @@ export function rewriteInlineImages(
 	return result;
 }
 
-export function getNonInlineAttachments(attachments?: Attachment[]): Attachment[] {
-	return attachments?.filter((attachment) => attachment.disposition !== "inline") ?? [];
-}
-
 export function getAttachmentUrl(
 	mailboxId: string,
 	emailId: string,
 	attachmentId: string,
 ): string {
-	return `/api/v1/mailboxes/${mailboxId}/emails/${emailId}/attachments/${attachmentId}`;
-}
-
-export function downloadFile(url: string, filename: string) {
-	const link = document.createElement("a");
-	link.href = url;
-	link.download = filename;
-	link.target = "_blank";
-	link.rel = "noopener noreferrer";
-	document.body.appendChild(link);
-	link.click();
-	document.body.removeChild(link);
+	return `/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/emails/${encodeURIComponent(emailId)}/attachments/${encodeURIComponent(attachmentId)}`;
 }

@@ -115,6 +115,33 @@ test("login is password only", () => {
   assert.match(api, /login: \(password: string\) =>/);
 });
 
+test("available attachment links open a new tab and unavailable files have no link", async () => {
+  const icons = await import("@phosphor-icons/react");
+  const attachmentBundle = await build({
+    entryPoints: [join(root, "app/components/EmailAttachmentList.tsx")],
+    tsconfig: join(root, "tsconfig.cloudflare.json"),
+    bundle: true, write: false, platform: "node", format: "cjs", packages: "external", jsx: "automatic",
+  });
+  const attachmentModule = { exports: {} };
+  const require = createRequire(import.meta.url);
+  new Function("require", "module", "exports", attachmentBundle.outputFiles[0].text)(
+    (id) => id === "@phosphor-icons/react" ? icons : require(id), attachmentModule, attachmentModule.exports,
+  );
+  const html = renderToStaticMarkup(React.createElement(attachmentModule.exports.default, {
+    mailboxId: "a@example.com", emailId: "message-1",
+    attachments: [
+      { id: "pdf", filename: "report.pdf", mimetype: "application/pdf", size: 128, scanStatus: "available" },
+      { id: "image", filename: "photo.png", mimetype: "image/png", size: 256, scanStatus: "available", disposition: "inline", content_id: "photo" },
+      { id: "blocked", filename: "blocked.html", mimetype: "text/html", size: 256, scanStatus: "quarantined" },
+    ],
+  }));
+  for (const id of ["pdf", "image"]) {
+    assert.match(html, new RegExp(`href="/api/v1/mailboxes/a%40example.com/emails/message-1/attachments/${id}" target="_blank" rel="noopener noreferrer"`));
+  }
+  assert.doesNotMatch(html, /attachments\/blocked|\sdownload[= >]/);
+  assert.match(html, /Unavailable/);
+});
+
 const compiler = await compile(source("index.css"), { base: join(root, "app"), onDependency() {} });
 const scanner = new Scanner({ sources: [
   { base: join(root, "app"), pattern: "**/*.{tsx,ts}", negated: false },

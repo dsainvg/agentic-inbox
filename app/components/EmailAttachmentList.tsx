@@ -3,14 +3,13 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 import { PaperclipIcon, FileIcon, ImageIcon } from "@phosphor-icons/react";
-import { formatBytes, getAttachmentUrl, getNonInlineAttachments } from "~/lib/utils";
+import { formatBytes, getAttachmentUrl } from "~/lib/utils";
 import type { Attachment } from "~/types";
 
 interface EmailAttachmentListProps {
 	mailboxId?: string;
 	emailId: string;
 	attachments?: Attachment[];
-	onPreviewImage?: (url: string, filename: string) => void;
 	className?: string;
 	showHeading?: boolean;
 }
@@ -19,13 +18,12 @@ export default function EmailAttachmentList({
 	mailboxId,
 	emailId,
 	attachments,
-	onPreviewImage,
 	className,
 	showHeading = false,
 }: EmailAttachmentListProps) {
 	if (!mailboxId) return null;
 
-	const files = getNonInlineAttachments(attachments);
+	const files = attachments ?? [];
 	if (files.length === 0) return null;
 
 	return (
@@ -41,39 +39,27 @@ export default function EmailAttachmentList({
 			<div className="flex flex-wrap gap-2">
 				{files.map((attachment) => {
 					const url = getAttachmentUrl(mailboxId, emailId, attachment.id);
-					const isImage = attachment.mimetype?.startsWith("image/");
-
-					if (isImage && onPreviewImage) {
-						return (
-							<button
-								key={attachment.id}
-								type="button"
-								onClick={() => onPreviewImage(url, attachment.filename)}
-								className="flex items-center gap-2 rounded-xl border border-white/[0.07] bg-white/[0.03] px-3.5 py-2 transition-colors hover:bg-white/[0.06] text-[12px] text-left no-underline"
-							>
-								<ImageIcon size={16} className="text-white/40 shrink-0" />
-								<span className="text-white/80 font-medium truncate max-w-[150px]">
-									{attachment.filename}
-								</span>
-								<span className="text-white/30 text-[11px]">{formatBytes(attachment.size)}</span>
-							</button>
-						);
-					}
+					const Icon = attachment.mimetype.startsWith("image/") ? ImageIcon : FileIcon;
+					const available = attachment.scanStatus === "available";
+					const File = available ? "a" : "span";
 
 					return (
-						<a
+						<File
 							key={attachment.id}
-							href={url}
-							target="_blank"
-							rel="noopener noreferrer"
-							className="flex items-center gap-2 rounded-xl border border-white/[0.07] bg-white/[0.03] px-3.5 py-2 transition-colors hover:bg-white/[0.06] text-[12px] text-left no-underline"
+							{...(available ? {
+								href: url, target: "_blank", rel: "noopener noreferrer",
+								"aria-label": `Open ${attachment.filename} in a new tab`,
+							} : {})}
+							className={`flex items-center gap-2 rounded-xl border border-white/[0.07] bg-white/[0.03] px-3.5 py-2 text-[12px] no-underline ${available ? "transition-colors hover:bg-white/[0.06]" : ""}`}
 						>
-							<FileIcon size={16} className="text-white/40 shrink-0" />
+							<Icon size={16} className="text-white/40 shrink-0" />
 							<span className="text-white/80 font-medium truncate max-w-[150px]">
 								{attachment.filename}
 							</span>
-							<span className="text-white/30 text-[11px]">{formatBytes(attachment.size)}</span>
-						</a>
+							<span className="text-white/50 text-[11px]">
+								{available ? formatBytes(attachment.size) : attachment.scanStatus === "pending" ? "Processing" : "Unavailable"}
+							</span>
+						</File>
 					);
 				})}
 			</div>

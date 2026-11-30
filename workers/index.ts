@@ -28,10 +28,10 @@ import { getOpenRouterConfig } from "./lib/openrouter";
 import { clearLoginRateLimit, enforceLoginRateLimit, getLoginRateKey } from "./lib/auth-rate-limit";
 import { enforceIntakeRateLimit, getIntakeRateKey } from "./lib/external-rate-limit";
 import { recordAuditEvent } from "./lib/audit";
-import { listAttachments } from "./lib/attachments";
+import { listAttachmentsByEmail } from "./lib/attachments";
 import { sendApprovedDraft } from "./lib/draft-service";
 import { backupApi } from "./routes/backup";
-import { attachmentsApi } from "./routes/attachments";
+import { attachmentsApi, mailboxAttachmentsApi } from "./routes/attachments";
 import { AUTOMATION_MATCH_FIELDS, isAutomationAction, parseAutomationActions, type AutomationAction } from "../shared/automations";
 import { generateApiKey, listApiKeys, revokeApiKey, validateApiKey } from "./lib/api-keys";
 import {
@@ -1133,11 +1133,12 @@ app.get("/api/v1/mailboxes/:mailboxId/emails/:id", async (c: AppContext) => {
 	if (rows.length === 0) return c.json({ error: "Email not found" }, 404);
 
 	const email = rows[0];
+	const attachments = await listAttachmentsByEmail(c.env, [email.id]);
 	return c.json({
 		...email,
 		read: Boolean(email.read),
 		starred: Boolean(email.starred),
-		attachments: await listAttachments(c.env, email.mailbox_id, email.id),
+		attachments: attachments.get(email.id) ?? [],
 	});
 });
 
@@ -1922,6 +1923,14 @@ app.get("/api/v1/mailboxes/:mailboxId/search", async (c: AppContext) => {
 	if (dateStart) conditions.push(sql`${schema.emails.date} >= ${dateStart}`);
 	const dateEnd = c.req.query("date_end");
 	if (dateEnd) conditions.push(sql`${schema.emails.date} <= ${dateEnd}`);
+	if (c.req.query("has_attachment") === "true") {
+		conditions.push(sql`EXISTS (
+			SELECT 1 FROM attachments AS a
+			WHERE a.mailbox_id = ${schema.emails.mailbox_id}
+			AND a.email_id = CASE WHEN ${schema.emails.id} GLOB '*-c[1-9]'
+				THEN substr(${schema.emails.id}, 1, length(${schema.emails.id}) - 3) ELSE ${schema.emails.id} END
+		)`);
+	}
 	const searchFilter = mailboxId === "all" ? and(...conditions) : and(eq(schema.emails.mailbox_id, mailboxId), ...conditions);
 
 	const emailRows = await db
@@ -1979,6 +1988,7 @@ app.delete("/api/v1/mailboxes/:mailboxId/saved-searches/:savedSearchId", async (
 });
 
 app.route("/", attachmentsApi);
+app.route("/", mailboxAttachmentsApi);
 app.route("/", backupApi);
 
 app.get("/api/v1/mailboxes/:mailboxId/automation-runs", async (c: AppContext) => {

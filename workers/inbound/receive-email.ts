@@ -155,10 +155,20 @@ export async function receiveEmail(event: InboundEmailEvent, env: Env, ctx: Exec
 			message_id: originalMessageId,
 			raw_headers: JSON.stringify(parsedEmail.headers),
 		};
-		for (let index = 0; index < targetFolders.length; index++) {
-			await db.insert(schema.emails).values({ ...baseEmailRow, id: index === 0 ? messageId : `${messageId}-c${index}`, folder_id: targetFolders[index] });
+		const [primaryFolder, ...additionalFolders] = targetFolders;
+		await db.batch([
+			db.insert(schema.emails).values({ ...baseEmailRow, folder_id: primaryFolder }),
+			...additionalFolders.map((folderId, index) => db.insert(schema.emails).values({
+				...baseEmailRow, id: `${messageId}-c${index + 1}`, folder_id: folderId,
+			})),
+		]);
+		if (parsedEmail.attachments?.length) {
+			try {
+				await storeAttachments(env, targetMailboxId, messageId, parsedEmail.attachments);
+			} catch (error) {
+				console.error("Failed to track inbound attachments:", error);
+			}
 		}
-		if (parsedEmail.attachments?.length) await storeAttachments(env, targetMailboxId, messageId, parsedEmail.attachments);
 		console.log(`Stored email ${messageId} in D1 for mailbox ${targetMailboxId}`);
 
 		if (env.EmailAgent) {

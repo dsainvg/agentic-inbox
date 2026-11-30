@@ -12,6 +12,7 @@ import { ensureDbInitialized } from "../db/init";
 import { Folders } from "../../shared/folders";
 import { sendSmtpEmail } from "../lib/smtp";
 import { recordAuditEvent } from "../lib/audit";
+import { listAttachmentsByEmail } from "../lib/attachments";
 
 type AppContext = Context<MailboxContext>;
 
@@ -393,12 +394,14 @@ export async function handleGetThread(c: AppContext) {
 		.from(schema.emails)
 		.where(whereCond)
 		.orderBy(asc(schema.emails.date));
+	const attachments = await listAttachmentsByEmail(c.env, rows.map((email) => email.id));
 
 	return c.json(
 		rows.map((e) => ({
 			...e,
 			read: Boolean(e.read),
 			starred: Boolean(e.starred),
+			attachments: attachments.get(e.id) ?? [],
 		})),
 	);
 }
