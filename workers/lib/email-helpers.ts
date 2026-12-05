@@ -13,6 +13,7 @@ import type { EmailFull } from "./schemas";
 import { Folders } from "../../shared/folders";
 import type { Env } from "../types";
 import { formatQuotedDate } from "../../shared/dates";
+import { htmlToText } from "../../shared/html-to-text";
 
 /** Compatibility name for callers; all mailbox operations now use scoped D1. */
 export function getMailboxStub(env: Env, mailboxId: string): MailboxStore {
@@ -165,14 +166,11 @@ export function textToHtml(text: string): string {
  * Removes <style> and <script> blocks first to avoid injecting their
  * content into the output.
  */
-export function stripHtmlToText(html: string): string {
-	if (!html) return "";
-	return html
-		.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "")
-		.replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "")
-		.replace(/<[^>]+>/g, " ")
-		.replace(/\s+/g, " ")
-		.trim();
+export function stripHtmlToText(
+	html: string,
+	options?: { multiline?: boolean },
+): string {
+	return htmlToText(html, options);
 }
 
 /**
@@ -199,7 +197,7 @@ export function buildQuotedReplyBlock(original: {
 	// The original HTML renders safely in the sandboxed iframe, but quoted
 	// reply blocks are injected into the compose editor and outgoing emails
 	// where raw HTML would execute. Convert to escaped plain text instead.
-	const plainBody = stripHtmlToText(original.body);
+	const plainBody = stripHtmlToText(original.body, { multiline: true });
 	const bodyToQuote = escapeHtml(plainBody).replace(/\n/g, "<br>");
 
 	return `<br><blockquote style="border-left: 2px solid #ccc; margin: 0; padding-left: 1em; color: #666;">On ${originalDate}, ${originalSender} wrote:<br><br>${bodyToQuote}</blockquote>`;

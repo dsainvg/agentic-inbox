@@ -65,6 +65,7 @@ export default function EmailIframe({ body, autoSize }: EmailIframeProps) {
 			cleanBody = DOMPurify.sanitize(processedHtml, {
 				USE_PROFILES: { html: true },
 				ADD_ATTR: ["target"],
+				ADD_FORBID_CONTENTS: ["xml"],
 				FORCE_BODY: true,
 			});
 		}
@@ -111,6 +112,7 @@ export default function EmailIframe({ body, autoSize }: EmailIframeProps) {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: cid: https: http:; script-src 'unsafe-inline';">
 <style>
 * { box-sizing: border-box; }
+style, title, head, script, template, noscript, xml { display: none !important; }
 html {
 	background: ${isDark ? "transparent" : "#ffffff"};
 	color-scheme: ${isDark ? "dark" : "light"};
