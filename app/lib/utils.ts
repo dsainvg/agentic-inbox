@@ -10,6 +10,7 @@
  */
 import DOMPurify from "dompurify";
 import { formatQuotedDate } from "shared/dates";
+import { htmlToText, stripNonVisibleHtmlBlocks } from "shared/html-to-text";
 import type { Attachment } from "~/types";
 
 /**
@@ -50,10 +51,9 @@ export function htmlToPlainText(html: string): string {
 	// Sanitize with DOMPurify before DOM parsing to prevent XSS during innerHTML assignment.
 	// DOMPurify strips all dangerous content (scripts, event handlers, etc.)
 	// while preserving structural HTML for text extraction.
-	const sanitized = DOMPurify.sanitize(html);
+	const sanitized = DOMPurify.sanitize(stripNonVisibleHtmlBlocks(html));
 	const div = document.createElement("div");
-	div.innerHTML = sanitized
-		.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "")
+	div.innerHTML = stripNonVisibleHtmlBlocks(sanitized)
 		.replace(/<br\s*\/?>/gi, "\n")
 		.replace(/<\/p>/gi, "\n\n")
 		.replace(/<p[^>]*>/gi, "")
@@ -63,27 +63,11 @@ export function htmlToPlainText(html: string): string {
 }
 
 /**
- * Strip all HTML tags from a string.
+ * Strip all HTML tags and non-visible blocks (such as <style>, <script>,
+ * <head>, and HTML comments) from a string to produce plain text.
  */
-export function stripHtml(html: string): string {
-	return html.replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim();
-}
-
-function decodeHtmlEntities(text: string): string {
-	return text
-		.replace(/&#(\d+);/g, (_match: string, code: string) =>
-			String.fromCharCode(Number(code)),
-		)
-		.replace(/&#x([0-9a-f]+);/gi, (_match: string, hex: string) =>
-			String.fromCharCode(Number.parseInt(hex, 16)),
-		)
-		.replace(/&amp;/g, "&")
-		.replace(/&lt;/g, "<")
-		.replace(/&gt;/g, ">")
-		.replace(/&quot;/g, '"')
-		.replace(/&#39;/g, "'")
-		.replace(/&apos;/g, "'")
-		.replace(/&nbsp;/g, " ");
+export function stripHtml(html: string, options?: { multiline?: boolean }): string {
+	return htmlToText(html, options);
 }
 
 export function getSnippetText(
@@ -92,15 +76,7 @@ export function getSnippetText(
 ): string {
 	if (!snippet) return "";
 
-	const clean = decodeHtmlEntities(
-		snippet
-			.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "")
-			.replace(/<style[^>]*>[\s\S]*/gi, "")
-			.replace(/<[^>]*>/g, " ")
-			.replace(/<[^>]*$/g, ""),
-	)
-		.replace(/\s+/g, " ")
-		.trim();
+	const clean = htmlToText(snippet);
 
 	if (!clean) return "";
 	return clean.length > maxLength ? `${clean.slice(0, maxLength)}...` : clean;
@@ -157,7 +133,7 @@ export function buildQuotedReplyBlock(
 	// The original HTML renders safely in the sandboxed iframe, but quoted
 	// reply blocks are injected into the compose editor where raw HTML would
 	// execute. Convert to escaped plain text instead.
-	const bodyToQuote = escapeHtml(stripHtml(body)).replace(/\n/g, "<br>");
+	const bodyToQuote = escapeHtml(stripHtml(body, { multiline: true })).replace(/\n/g, "<br>");
 
 	return `<br><blockquote style="border-left: 2px solid #ccc; margin: 0; padding-left: 1em; color: #666;">On ${formattedDate}, ${escapedSender} wrote:<br><br>${bodyToQuote}</blockquote>`;
 }
